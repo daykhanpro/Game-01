@@ -18,18 +18,17 @@ class MainActivity : Activity() {
     }
 }
 
-const val ROCK = 0
-const val CACTUS = 1
-const val FUEL = 2
-const val RAMP = 3
-const val TRUCK = 4
-const val RIVAL = 5
-
-class Thing(val type: Int, var x: Float, var d: Float) {
-    var lane = x
-    var wait = 1.5f
-    var passed = false
+class Zone(val name: String, val sky: Int, val ground: Int, val road: Int, val hills: Int, val bend: Float, val rise: Float)
+/* style: 0 sedan, 1 sport, 2 jip, 3 furgon */
+class Racer(val name: String, val color: Int, val style: Int, var x: Float, val base: Float) {
+    var d = 0f
+    var finish = 0f
 }
+val ZONES = listOf(
+    Zone("Çöl", 0xFF74B9E8.toInt(), 0xFFD9A65F.toInt(), 0xFF5C5F66.toInt(), 0xFFB5835A.toInt(), .0035f, .0012f),
+    Zone("Tokaý", 0xFFA5D8FF.toInt(), 0xFF4C9A52.toInt(), 0xFF495057.toInt(), 0xFF2B6E3F.toInt(), .005f, .0008f),
+    Zone("Garly dag", 0xFFBAC8D6.toInt(), 0xFFEDF2F7.toInt(), 0xFF6C757D.toInt(), 0xFF8AA0B8.toInt(), .0045f, .0018f),
+    Zone("Gije şäheri", 0xFF10163A.toInt(), 0xFF232845.toInt(), 0xFF343A40.toInt(), 0xFF2F3661.toInt(), .0025f, .0004f))
 class Puff(val x: Float, var y: Float, var z: Float, var life: Float)
 
 class RaceView(context: Context) : View(context) {
@@ -37,9 +36,19 @@ class RaceView(context: Context) : View(context) {
     private val path = Path()
     private val tone = ToneGenerator(AudioManager.STREAM_MUSIC, 60)
     private val prefs = context.getSharedPreferences("yarys", Context.MODE_PRIVATE)
-    private val things = mutableListOf<Thing>()
+    private var rivals = listOf<Racer>()
+    private var speed = 0f
+    private var clock = 0f
+    private var count = 3f
+    private var boost = 100f
+    private var boosting = false
+    private var endAt = 0L
+    private val length = 2000f
     private val puffs = mutableListOf<Puff>()
     private var tilt = 0f
+    private var brake = false
+    private var first = 0
+    private var phase = 0f
     private var wheel = 0f
     private var wheelId = -1
     private var lastAngle = 0f
@@ -50,81 +59,69 @@ class RaceView(context: Context) : View(context) {
     private var carX = 0f
     private var carY = 0f
     private var vy = 0f
-    private var fuel = 100f
-    private var lives = 3
     private var shake = 0f
-    private var nextRow = 30f
     private var steer = 0f
     private var nitro = false
     private var message = ""
     private var last = System.nanoTime()
 
     private fun reset() {
-        things.clear(); puffs.clear(); tilt = 0f; wheel = 0f; wheelId = -1; dist = 0f; bonus = 0f; carX = 0f; carY = 0f; vy = 0f
-        fuel = 100f; lives = 3; shake = 0f; nextRow = 30f; steer = 0f; nitro = false
+        puffs.clear(); dist = 0f; carX = -1.6f; carY = 0f; shake = 0f; steer = 0f; nitro = false
+        wheel = 0f; wheelId = -1; tilt = 0f; brake = false; speed = 0f; clock = 0f; count = 3f; boost = 100f
+        first = Random.nextInt(ZONES.size); phase = Random.nextFloat() * 100
+        rivals = listOf(
+            Racer("Gyzyl sport", 0xFFE03131.toInt(), 1, -4.8f, 33.5f),
+            Racer("Sary jip", 0xFFFAB005.toInt(), 2, 1.6f, 32.5f),
+            Racer("Gök furgon", 0xFF1C7ED6.toInt(), 3, 4.8f, 31.5f))
     }
+    private val place get() = 1 + rivals.count { it.d > dist }
+    private val zoneIndex get() = (first + (dist / 700).toInt()) % ZONES.size
+    private val zone get() = ZONES[zoneIndex]
     private val score get() = (dist + bonus).toInt()
 
-    private fun spawn() {
-        while (nextRow < dist + 120) {
-            val r = Random.nextInt(100)
-            val type = when { r < 28 -> ROCK; r < 46 -> CACTUS; r < 66 -> FUEL; r < 76 -> RAMP; r < 84 -> TRUCK; else -> RIVAL }
-            things.add(Thing(type, Random.nextInt(-1, 2) * 3.2f, nextRow))
-            nextRow += max(9f, 18f - dist / 300) + Random.nextFloat() * 5
-        }
-    }
-
     private fun update(dt: Float) {
-        val speed = min(48f, 22f + dist / 80) * (if (nitro) 1.4f else 1f)
-        dist += speed * dt
-        fuel -= (if (nitro) 10f else 3.5f) * dt
+        tilt += (steer - tilt) * min(1f, dt * 6)
         if (wheelId < 0) wheel -= wheel * min(1f, dt * 7)
         steer = (wheel / 1.3f).coerceIn(-1f, 1f)
-        carX = (carX + steer * 9 * dt).coerceIn(-4f, 4f)
-        vy -= 22 * dt
-        carY = max(0f, carY + vy * dt)
-        if (carY == 0f) vy = 0f else bonus += 20 * dt
-        shake = max(0f, shake - dt)
-        spawn()
-        tilt += (steer - tilt) * min(1f, dt * 6)
-        for (t in things) if (t.type == RIVAL && t.d < dist + 70) {
-            t.d += 14 * dt
-            t.wait -= dt
-            if (t.wait < 0) { t.wait = 1.5f + Random.nextFloat() * 2; t.lane = Random.nextInt(-1, 2) * 3.2f }
-            t.x += (t.lane - t.x).coerceIn(-2.5f * dt, 2.5f * dt)
-            if (!t.passed && t.d < dist - 2) { t.passed = true; bonus += 100 }
+        if (count > 0) { count -= dt; return }
+        clock += dt
+        boosting = nitro && boost > 1
+        boost = (boost + (if (boosting) -28f else 7f) * dt).coerceIn(0f, 100f)
+        val target = if (brake) 15f else if (boosting) 46f else 33f
+        speed += (target - speed).coerceIn(-30f * dt, 16f * dt)
+        dist += speed * dt
+        carX = (carX + steer * 11 * dt).coerceIn(-7.8f, 7.8f)
+        for ((i, r) in rivals.withIndex()) {
+            // yza galan bäsdeş çaltlaşýar, öňe geçen haýallaýar
+            val want = r.base + sin(clock * .6f + i * 2.1f) * 3 + ((dist - r.d) * .05f).coerceIn(-3f, 5f)
+            r.d += min(want, clock * 16) * dt
+            r.x = (r.x + sin(clock * .5f + i * 1.7f) * 1.2f * dt).coerceIn(-7.8f, 7.8f)
+            if (abs(r.d - dist) < 3 && abs(r.x - carX) < 2.3f) {
+                val push = if (carX < r.x) -1f else 1f
+                carX = (carX + push * 6 * dt).coerceIn(-7.8f, 7.8f)
+                r.x = (r.x - push * 6 * dt).coerceIn(-7.8f, 7.8f)
+                if (r.d > dist) speed = min(speed, 28f)
+            }
+            if (r.finish == 0f && r.d >= length) r.finish = clock
         }
-        if (carY == 0f) for (side in listOf(-1f, 1f))
-            puffs.add(Puff(carX + side + Random.nextFloat() * .4f - .2f, .2f, 7f, .5f))
+        for (side in listOf(-1f, 1f)) puffs.add(Puff(carX + side, .2f, 10f, .4f))
         puffs.forEach { it.life -= dt; it.z -= 5 * dt; it.y += 1.5f * dt }
         puffs.removeAll { it.life <= 0 }
-        things.removeAll { it.d < dist - 6 }
-        for (t in things.toList()) {
-            val width = if (t.type == TRUCK) 1.9f else 1.6f
-            if (abs(t.d - dist) > 1.3f || abs(t.x - carX) > width) continue
-            val high = if (t.type == TRUCK || t.type == RIVAL) 2.3f else 1.1f
-            if (t.type == FUEL) {
-                if (carY < 2) { fuel = min(100f, fuel + 25); bonus += 50; things.remove(t); tone.startTone(ToneGenerator.TONE_PROP_BEEP, 70) }
-            } else if (t.type == RAMP) {
-                if (carY == 0f) { vy = 11f; tone.startTone(ToneGenerator.TONE_PROP_ACK, 100) }
-            } else if (carY < high && shake == 0f) {
-                lives--; shake = .8f; things.remove(t); tone.startTone(ToneGenerator.TONE_PROP_NACK, 200)
-            }
-        }
-        if (lives <= 0 || fuel <= 0) {
-            running = false
-            message = (if (fuel <= 0) "Ýangyç gutardy" else "Maşyn döwüldi") + ". Utuk: $score"
-            if (score > best) { best = score; prefs.edit().putInt("best", best).apply() }
+        if (dist >= length) {
+            running = false; endAt = System.currentTimeMillis()
+            val rank = 1 + rivals.count { it.finish > 0 }
+            val winner = rivals.filter { it.finish > 0 }.minByOrNull { it.finish }?.name
+            message = if (rank == 1) "Siz ýeňdiňiz! ${clock.toInt()} sek" else "$rank-nji orun. Ýeňiji: $winner"
         }
     }
 
     // ---------- 3D proýeksiýa ----------
     private val horizon get() = height * .34f
     private fun far(z: Float) = max(0f, z - 8).pow(2)
-    private fun curve(z: Float) = sin(dist / 140) * .0035f * far(z)
-    private fun hill(z: Float) = sin(dist / 95) * .0012f * far(z)
-    private fun sx(x: Float, z: Float) = width / 2f + (x + curve(z) - carX * .6f) * width * .75f / z
-    private fun sy(y: Float, z: Float) = horizon + (7f - y - hill(z)) * width * .75f / z
+    private fun curve(z: Float) = (sin((dist + phase * 9) / 140) + .5f * sin((dist + phase * 17) / 57)) * zone.bend * far(z)
+    private fun hill(z: Float) = sin((dist + phase * 13) / 95) * zone.rise * far(z)
+    private fun sx(x: Float, z: Float) = width / 2f + (x + curve(z) - carX * .75f) * width * .62f / z
+    private fun sy(y: Float, z: Float) = horizon + (7f - y - hill(z)) * width * .62f / z
 
     private fun quad(c: Canvas, color: Int, vararg p: Float) {
         path.reset()
@@ -147,71 +144,44 @@ class RaceView(context: Context) : View(context) {
         val b = x + w / 2
         val top = y + h
         quad(c, shade(color, 1.2f), sx(a, n), sy(top, n), sx(b, n), sy(top, n), sx(b, f), sy(top, f), sx(a, f), sy(top, f))
-        val cam = carX * .6f
+        val cam = carX * .75f
         if (cam < a + curve(n)) quad(c, shade(color, .65f), sx(a, n), sy(y, n), sx(a, n), sy(top, n), sx(a, f), sy(top, f), sx(a, f), sy(y, f))
         if (cam > b + curve(n)) quad(c, shade(color, .65f), sx(b, n), sy(y, n), sx(b, n), sy(top, n), sx(b, f), sy(top, f), sx(b, f), sy(y, f))
         quad(c, color, sx(a, n), sy(y, n), sx(b, n), sy(y, n), sx(b, n), sy(top, n), sx(a, n), sy(top, n))
     }
 
-    private fun thing(c: Canvas, t: Thing, z: Float) {
-        when (t.type) {
-            ROCK -> { box(c, t.x, 0f, z, 2f, .8f, 1.4f, 0xFF7A6252.toInt()); box(c, t.x - .2f, .8f, z + .3f, 1.1f, .5f, .8f, 0xFF8D7462.toInt()) }
-            CACTUS -> { box(c, t.x, 0f, z, .6f, 2.6f, .6f, 0xFF2F8F4E.toInt()); box(c, t.x - .6f, 1.1f, z, .6f, .4f, .4f, 0xFF2F8F4E.toInt()); box(c, t.x + .6f, 1.5f, z, .6f, .4f, .4f, 0xFF2F8F4E.toInt()) }
-            FUEL -> { box(c, t.x, .4f, z, 1f, 1.2f, .5f, 0xFFE03131.toInt()); box(c, t.x + .2f, 1.6f, z, .35f, .3f, .3f, 0xFFFFD43B.toInt()) }
-            RAMP -> for (i in 0..4) box(c, t.x, 0f, z + i * .5f, 2.8f, .2f * (i + 1), .5f, 0xFFF08C00.toInt())
-            RIVAL -> {
-                for (side in listOf(-1f, 1f)) box(c, t.x + side, 0f, z, .5f, .8f, 2.4f, 0xFF212529.toInt())
-                box(c, t.x, .4f, z, 2f, .8f, 2.8f, 0xFF7048E8.toInt())
-                box(c, t.x, 1.2f, z + .8f, 1.5f, .7f, 1.2f, 0xFF343A40.toInt())
-                for (side in listOf(-.6f, .6f)) box(c, t.x + side, .7f, z - .05f, .4f, .25f, .05f, 0xFFFF6B6B.toInt())
+    private fun wide(c: Canvas, color: Int, y: Float, x1: Float, x2: Float, z: Float, h: Float) =
+        quad(c, color, sx(x1, z), sy(y, z), sx(x2, z), sy(y, z), sx(x2, z), sy(y + h, z), sx(x1, z), sy(y + h, z))
+
+    /* x: gapdal orny, z: maşynyň yzky tarapy */
+    private fun car(c: Canvas, x: Float, z: Float, color: Int, style: Int) {
+        val dark = 0xFF101113.toInt()
+        val glass = 0xFF6C8EAD.toInt()
+        wide(c, 0x55000000, 0f, x - 1.4f, x + 1.4f, z, .15f)
+        for (k in listOf(-1f, 1f)) box(c, x + k * .95f, 0f, z + .3f, .5f, if (style == 2) 1f else .75f, 2.4f, dark)
+        val low = if (style == 2) .7f else .4f
+        val body = if (style == 1) .65f else .85f
+        box(c, x, low, z, 2.2f, body, 3.2f, color)
+        val top = low + body
+        when (style) {
+            0 -> { box(c, x, top, z + .9f, 1.8f, .7f, 1.5f, glass); box(c, x, top + .7f, z + 1f, 1.8f, .15f, 1.3f, color) }
+            1 -> {
+                box(c, x, top, z + 1.3f, 1.6f, .5f, 1.2f, glass)
+                for (k in listOf(-.8f, .8f)) box(c, x + k, top, z + .1f, .15f, .4f, .2f, dark)
+                box(c, x, top + .4f, z, 2.4f, .12f, .5f, color)
             }
-            TRUCK -> { box(c, t.x, .4f, z, 2.4f, 2f, 2.6f, 0xFF3B5BDB.toInt()); box(c, t.x - .8f, 0f, z, .5f, .5f, .5f, 0xFF212529.toInt()); box(c, t.x + .8f, 0f, z, .5f, .5f, .5f, 0xFF212529.toInt()) }
+            2 -> {
+                box(c, x, top, z + .2f, 2.1f, 1f, 2f, color)
+                wide(c, glass, top + .35f, x - .8f, x + .8f, z + .18f, .5f)
+                box(c, x, .9f, z - .25f, .9f, .9f, .25f, dark)
+            }
+            else -> {
+                box(c, x, top, z, 2.2f, 1.5f, 2.6f, color)
+                for (k in listOf(-.55f, .55f)) wide(c, glass, top + .7f, x + k - .42f, x + k + .42f, z - .02f, .55f)
+            }
         }
-    }
-
-    /* maşynyň nokady: gapdal dx, beýiklik y, uzaklyk z. Öwrümde öňi burulýar */
-    private fun px(dx: Float, z: Float) = sx(carX + dx + tilt * .25f * (z - 7f), z)
-    private fun py(y: Float, z: Float) = sy(carY + y, z)
-
-    private fun panel(c: Canvas, color: Int, a: Float, ya: Float, za: Float, b: Float, yb: Float, zb: Float) =
-        quad(c, color, px(-a, za), py(ya, za), px(a, za), py(ya, za), px(b, zb), py(yb, zb), px(-b, zb), py(yb, zb))
-
-    private fun flank(c: Canvas, color: Int, side: Float, vararg p: Float) {
-        val v = FloatArray(p.size / 3 * 2)
-        for (i in 0 until p.size / 3) {
-            v[i * 2] = px(p[i * 3] * side, p[i * 3 + 2])
-            v[i * 2 + 1] = py(p[i * 3 + 1], p[i * 3 + 2])
-        }
-        quad(c, color, *v)
-    }
-
-    private fun car(c: Canvas) {
-        val black = if (shake > 0 && (shake * 12).toInt() % 2 == 0) 0xFFADB5BD.toInt() else 0xFF17181B.toInt()
-        val side = 0xFF0B0C0E.toInt()
-        val chrome = 0xFFCED4DA.toInt()
-        val glass = 0xFF5C7C99.toInt()
-        quad(c, 0x66000000, sx(carX - 1.3f, 7f), sy(0f, 7f), sx(carX + 1.3f, 7f), sy(0f, 7f), sx(carX + 1.2f, 10.5f), sy(0f, 10.5f), sx(carX - 1.2f, 10.5f), sy(0f, 10.5f))
-        for (k in listOf(-1f, 1f)) box(c, carX + k * .85f, carY, 7.3f, .45f, .7f, .7f, 0xFF050505.toInt())
-        // aşaky göwre we gapdallary
-        for (k in listOf(-1f, 1f)) flank(c, side, k, 1.1f, .4f, 7f, 1.1f, 1.25f, 7f, 1.05f, 1.2f, 10.4f, 1.05f, .4f, 10.4f)
-        panel(c, 0xFF2B2E33.toInt(), 1.1f, 1.25f, 7f, 1.05f, 1.2f, 10.4f)
-        // salon: aýnalar we üçek
-        for (k in listOf(-1f, 1f)) {
-            flank(c, side, k, 1.02f, 1.24f, 7.8f, .82f, 2.05f, 8.35f, .82f, 2.05f, 9.3f, 1.02f, 1.22f, 9.9f)
-            flank(c, glass, k, .99f, 1.34f, 8.05f, .85f, 1.93f, 8.45f, .85f, 1.93f, 9.2f, .99f, 1.34f, 9.65f)
-        }
-        panel(c, 0xFF33373D.toInt(), .82f, 2.05f, 8.35f, .82f, 2.05f, 9.3f)
-        panel(c, black, 1.02f, 1.24f, 7.8f, .82f, 2.05f, 8.35f)
-        panel(c, glass, .88f, 1.38f, 7.89f, .74f, 1.93f, 8.27f)
-        // yzky tarapy
-        panel(c, black, 1.1f, .4f, 7f, 1.1f, 1.25f, 7f)
-        panel(c, chrome, 1.15f, .38f, 6.95f, 1.15f, .55f, 6.95f)
-        for (k in listOf(-.75f, .75f)) {
-            paint.color = 0xFFE03131.toInt()
-            c.drawCircle(px(k, 6.95f), py(.9f, 6.95f), width * .15f / 7f, paint)
-        }
-        box(c, carX, carY + .72f, 6.95f, .7f, .28f, .02f, Color.WHITE)
-        if (nitro) for (k in listOf(-.5f, .5f)) box(c, carX + k, carY + .2f, 6.4f, .2f, .2f, .5f, 0xFF4DABF7.toInt())
+        for (k in listOf(-.8f, .8f)) wide(c, 0xFFFF6B6B.toInt(), low + .2f, x + k - .2f, x + k + .2f, z - .04f, .3f)
+        wide(c, 0xFFCED4DA.toInt(), low - .1f, x - 1.15f, x + 1.15f, z - .05f, .2f)
     }
 
     private val unit get() = width / 390f
@@ -237,6 +207,9 @@ class RaceView(context: Context) : View(context) {
         paint.color = if (nitro) 0xFF4DABF7.toInt() else 0xCCE8590C.toInt()
         c.drawCircle(width - 70 * u, wheelY, 48 * u, paint)
         text(c, "NITRO", width - 70 * u, wheelY + 6 * u, 17 * u)
+        paint.color = if (brake) 0xFFFF6B6B.toInt() else 0xCCC92A2A.toInt()
+        c.drawCircle(width - 70 * u, wheelY - 112 * u, 48 * u, paint)
+        text(c, "TORMOZ", width - 70 * u, wheelY - 106 * u, 16 * u)
     }
 
     private fun text(c: Canvas, s: String, x: Float, y: Float, size: Float, color: Int = Color.WHITE) {
@@ -256,47 +229,76 @@ class RaceView(context: Context) : View(context) {
         val u = w / 390f
 
         c.save()
-        if (shake > 0) c.translate(sin(shake * 90) * 10 * u, 0f)
+        if (shake > 0) c.translate(sin(shake * 90) * max(0f, shake - 1.4f) * 25 * u, 0f)
         c.rotate(-tilt * 2.5f, w / 2, horizon)
-        c.drawColor(0xFF74B9E8.toInt())
+        c.drawColor(zone.sky)
         paint.color = 0xFFFFF3BF.toInt()
         c.drawCircle(w * .75f, horizon * .45f, 30 * u, paint)
         for (i in 0..4) {
             val m = i * w / 4 - carX * 8 * u
-            quad(c, 0xFFB5835A.toInt(), m - w * .2f, horizon, m, horizon - (40 + i % 3 * 30) * u, m + w * .2f, horizon)
+            quad(c, zone.hills, m - w * .2f, horizon, m, horizon - (40 + i % 3 * 30) * u, m + w * .2f, horizon)
         }
-        paint.color = 0xFFE9B872.toInt()
+        paint.color = zone.ground
         c.drawRect(-60 * u, horizon, w + 60 * u, h + 60 * u, paint)
         val cuts = floatArrayOf(3f, 5f, 7f, 9f, 12f, 15f, 19f, 24f, 30f, 37f, 45f, 55f, 67f, 82f, 100f, 120f)
         for (i in cuts.size - 2 downTo 0) {
             val n = cuts[i]
             val f = cuts[i + 1]
-            quad(c, 0xFFD9A65F.toInt(), sx(-30f, n), sy(0f, n), sx(30f, n), sy(0f, n), sx(30f, f), sy(0f, f), sx(-30f, f), sy(0f, f))
-            quad(c, 0xFF5C5F66.toInt(), sx(-5.5f, n), sy(0f, n), sx(5.5f, n), sy(0f, n), sx(5.5f, f), sy(0f, f), sx(-5.5f, f), sy(0f, f))
+            quad(c, zone.ground, sx(-30f, n), sy(0f, n), sx(30f, n), sy(0f, n), sx(30f, f), sy(0f, f), sx(-30f, f), sy(0f, f))
+            quad(c, zone.road, sx(-9f, n), sy(0f, n), sx(9f, n), sy(0f, n), sx(9f, f), sy(0f, f), sx(-9f, f), sy(0f, f))
         }
         var line = 6f - dist % 6
         line += 6 * 17
         while (line > 3) {
             val a = max(3f, line)
             val b = a + 2.5f
-            for (x in listOf(-1.7f, 1.7f)) quad(c, Color.WHITE, sx(x - .1f, a), sy(0f, a), sx(x + .1f, a), sy(0f, a), sx(x + .1f, b), sy(0f, b), sx(x - .1f, b), sy(0f, b))
-            for (x in listOf(-6f, 6f)) box(c, x, 0f, line, .4f, .7f, .4f, 0xFFF03E3E.toInt())
+            for (x in listOf(-4.4f, 0f, 4.4f)) quad(c, Color.WHITE, sx(x - .1f, a), sy(0f, a), sx(x + .1f, a), sy(0f, a), sx(x + .1f, b), sy(0f, b), sx(x - .1f, b), sy(0f, b))
+            for (x in listOf(-9.5f, 9.5f)) box(c, x, 0f, line, .4f, .7f, .4f, 0xFFF03E3E.toInt())
             line -= 6
         }
-        val sorted = things.sortedByDescending { it.d }
-        var drawn = false
-        for (t in sorted) {
-            val z = t.d - dist + 8
-            if (!drawn && z < 8.5f) { car(c); drawn = true }
-            if (z > 2.5f && z < 120) thing(c, t, z)
+        // ýol gyrasy: her ýerde başga görnüş
+        var k = ((dist + 100) / 14).toInt()
+        while (k * 14 - dist > -3) {
+            val z = k * 14 - dist + 8
+            for (side in listOf(-1f, 1f)) {
+                val x = side * (13f + (k * 7 % 5) * .6f)
+                val tall = 2f + (k * 13 + side.toInt() + 20) % 5
+                when (zoneIndex) {
+                    0 -> box(c, x, 0f, z, .7f, tall * .7f, .7f, 0xFF2F8F4E.toInt())
+                    1, 2 -> {
+                        val leaf = if (zoneIndex == 1) 0xFF1F7A3A.toInt() else 0xFFCFE8F3.toInt()
+                        box(c, x, 0f, z, .5f, 1.5f, .5f, 0xFF7A4A2B.toInt())
+                        for (j in 0..2) box(c, x, 1.5f + j, z, 3f - j * .8f, 1f, 1f, leaf)
+                    }
+                    else -> {
+                        box(c, x + side * 2, 0f, z, 4f, tall * 1.6f, 3f, 0xFF39406E.toInt())
+                        for (j in 0 until tall.toInt()) box(c, x + side * 2, 1f + j * 1.5f, z - .05f, 2.4f, .5f, .02f, 0xFFFFE066.toInt())
+                    }
+                }
+            }
+            k--
         }
-        if (!drawn) car(c)
+        for (line in listOf(0f, length)) {
+            val z = line - dist + 14
+            if (z > 3 && z < 118) for (i in 0 until 12) for (j in 0..1) {
+                    val a = -9f + i * 1.5f
+                    quad(c, if ((i + j) % 2 == 0) Color.WHITE else Color.BLACK, sx(a, z + j), sy(0f, z + j), sx(a + 1.5f, z + j), sy(0f, z + j),
+                        sx(a + 1.5f, z + j + 1), sy(0f, z + j + 1), sx(a, z + j + 1), sy(0f, z + j + 1))
+            }
+        }
+        var mine = false
+        for (r in rivals.sortedByDescending { it.d }) {
+            val z = r.d - dist + 10
+            if (!mine && z < 10) { car(c, carX, 10f, 0xFF212226.toInt(), 0); mine = true }
+            if (z > 3.5f && z < 118) car(c, r.x, z, r.color, r.style)
+        }
+        if (!mine) car(c, carX, 10f, 0xFF212226.toInt(), 0)
         for (q in puffs) {
             val z = max(3f, q.z)
-            paint.color = Color.argb((q.life * 260).toInt().coerceIn(0, 255), 235, 200, 140)
-            c.drawCircle(sx(q.x, z), sy(q.y, z), w * (.55f - q.life * .5f) / z, paint)
+            paint.color = Color.argb((q.life * 250).toInt().coerceIn(0, 255), 235, 215, 170)
+            c.drawCircle(sx(q.x, z), sy(q.y, z), w * (.45f - q.life * .5f) / z, paint)
         }
-        if (nitro && running) {
+        if (boosting && running) {
             paint.color = 0x99FFFFFF.toInt()
             paint.strokeWidth = 3 * u
             repeat(18) {
@@ -307,20 +309,27 @@ class RaceView(context: Context) : View(context) {
         }
         c.restore()
 
-        text(c, "Utuk: $score   Rekord: $best", w / 2, 60 * u, 18 * u)
-        text(c, "Jan: " + "♥".repeat(max(0, lives)), w / 2, 86 * u, 18 * u)
+        text(c, "Orun: $place/4   ${max(0f, length - dist).toInt()} m", w / 2, 60 * u, 20 * u)
         paint.color = 0x66000000
-        c.drawRect(40 * u, 98 * u, w - 40 * u, 108 * u, paint)
-        paint.color = 0xFFFFD43B.toInt()
-        c.drawRect(40 * u, 98 * u, 40 * u + (w - 80 * u) * max(0f, fuel) / 100, 108 * u, paint)
+        c.drawRect(30 * u, 78 * u, w - 30 * u, 84 * u, paint)
+        for ((d, color) in rivals.map { it.d to it.color } + (dist to Color.WHITE)) {
+            paint.color = color
+            c.drawCircle(30 * u + (w - 60 * u) * min(1f, d / length), 81 * u, 7 * u, paint)
+        }
+        paint.color = 0xFF4DABF7.toInt()
+        c.drawRect(40 * u, 98 * u, 40 * u + (w - 80 * u) * boost / 100, 106 * u, paint)
+        text(c, zone.name, w / 2, 130 * u, 16 * u)
+        if (running && count > -1) text(c, if (count > 0) "${ceil(count).toInt()}" else "BAŞLA!", w / 2, h * .28f, 56 * u)
+        if (running && count <= 0 && count > -1) count -= dt
+
         drawControls(c)
 
         if (!running) {
             c.drawColor(0xAA000000.toInt())
-            text(c, "Çöl ýaryşy", w / 2, h * .34f, 40 * u)
+            text(c, "4 maşynyň ýaryşy", w / 2, h * .34f, 40 * u)
             if (message.isNotEmpty()) text(c, message, w / 2, h * .43f, 18 * u)
-            text(c, "Ruly aýlap maşyny sürüň", w / 2, h * .52f, 16 * u)
-            text(c, "Sagdaky düwme: nitro", w / 2, h * .57f, 16 * u)
+            text(c, "Marra ilki ýetiň: 2000 metr", w / 2, h * .52f, 16 * u)
+            text(c, "Sagda: tormoz we nitro", w / 2, h * .57f, 16 * u)
             text(c, "Başlamak üçin basyň", w / 2, h * .66f, 20 * u, 0xFFFFD43B.toInt())
         }
         postInvalidateOnAnimation()
@@ -329,7 +338,7 @@ class RaceView(context: Context) : View(context) {
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val action = e.actionMasked
         if (!running) {
-            if (action == MotionEvent.ACTION_DOWN) { reset(); running = true }
+            if (action == MotionEvent.ACTION_DOWN && System.currentTimeMillis() - endAt > 1200) { reset(); running = true }
             return true
         }
         val i = e.actionIndex
@@ -341,9 +350,14 @@ class RaceView(context: Context) : View(context) {
         }
         val lifted = if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) i else -1
         var gas = false
+        var stop = false
+        val border = wheelY - 56 * unit
         if (action != MotionEvent.ACTION_CANCEL) for (k in 0 until e.pointerCount)
-            if (k != lifted && e.getX(k) > width / 2 && e.getY(k) > height / 2) gas = true
-        nitro = gas
+            if (k != lifted && e.getX(k) > width / 2 && e.getY(k) > height / 2) {
+                if (e.getY(k) < border) stop = true else gas = true
+            }
+        nitro = gas && !stop
+        brake = stop
         val w = e.findPointerIndex(wheelId)
         if (wheelId >= 0 && w >= 0) {
             if (w == lifted || action == MotionEvent.ACTION_CANCEL) wheelId = -1
