@@ -1,5 +1,5 @@
 name: APK
-on: [push, workflow_dispatch]
+on: workflow_dispatch
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -11,4 +11,4 @@ jobs:
         with: { gradle-version: '8.11.1' }
       - run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
-        with: { name: GijeCyracysy-apk, path: build/outputs/apk/debug/*.apk }
+        with: { name: ColYarysy-apk, path: build/outputs/apk/debug/*.apk }
