@@ -1,4 +1,4 @@
-package com.gije.oyun
+package com.col.yarys
 
 import android.app.Activity
 import android.content.Context
@@ -8,287 +8,151 @@ import android.media.ToneGenerator
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.View
-import android.view.WindowInsets
 import kotlin.math.*
 import kotlin.random.Random
 
 class MainActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        setContentView(GameView(this))
+        setContentView(RaceView(this))
     }
 }
 
-class V(var x: Float = 0f, var y: Float = 0f, var z: Float = 0f)
-typealias Geo = List<List<V>>
+const val ROCK = 0
+const val CACTUS = 1
+const val FUEL = 2
+const val RAMP = 3
+const val TRUCK = 4
 
-class Node(val geo: Geo? = null, var color: Int = 0, var glow: Boolean = false) {
-    val pos = V()
-    var rx = 0f
-    var ry = 0f
-    var up: Node? = null
-    val kids = mutableListOf<Node>()
-    fun add(geo: Geo, color: String, x: Float, y: Float, z: Float, glow: Boolean = false): Node {
-        val n = Node(geo, Color.parseColor(color), glow)
-        n.pos.x = x; n.pos.y = y; n.pos.z = z; n.up = this
-        kids.add(n)
-        return n
-    }
-    fun world(p: V): V {
-        var x = p.x; var y = p.y; var z = p.z
-        var n: Node? = this
-        while (n != null) {
-            val y1 = y * cos(n.rx) - z * sin(n.rx)
-            val z1 = y * sin(n.rx) + z * cos(n.rx)
-            val x1 = x * cos(n.ry) + z1 * sin(n.ry)
-            z = z1 * cos(n.ry) - x * sin(n.ry) + n.pos.z
-            x = x1 + n.pos.x
-            y = y1 + n.pos.y
-            n = n.up
-        }
-        return V(x, y, z)
-    }
-}
+class Thing(val type: Int, val x: Float, var d: Float)
 
-fun lathe(rings: List<Pair<Float, Float>>, n: Int): Geo {
-    val p = rings.map { (r, y) ->
-        List(n) { i -> val a = (i + .5f) / n * 6.2832f; V(cos(a) * r, y, sin(a) * r) }
-    }
-    val faces = mutableListOf(p.first(), p.last())
-    for (j in 0 until p.size - 1) for (i in 0 until n) {
-        val k = (i + 1) % n
-        faces.add(listOf(p[j][i], p[j][k], p[j + 1][k], p[j + 1][i]))
-    }
-    return faces
-}
-fun ball(r: Float, n: Int = 8, m: Int = 4) =
-    lathe(List(m + 1) { j -> val a = (j.toFloat() / m - .5f) * 3.1416f; cos(a) * r to sin(a) * r }, n)
-fun cyl(top: Float, bottom: Float, h: Float) = lathe(listOf(bottom to -h / 2, top to h / 2), 8)
-fun box(a: Float, b: Float, c: Float): Geo = lathe(listOf(1f to -b / 2, 1f to b / 2), 4)
-    .map { f -> f.map { V(sign(it.x) * a / 2, it.y, sign(it.z) * c / 2) } }
-
-fun mix(a: Int, b: Int, t: Float) = Color.rgb(
-    (Color.red(a) + (Color.red(b) - Color.red(a)) * t).toInt(),
-    (Color.green(a) + (Color.green(b) - Color.green(a)) * t).toInt(),
-    (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t).toInt())
-
-class Tower(val x: Float, val z: Float, val fire: Node, var n: Int = 0)
-
-class GameView(context: Context) : View(context) {
+class RaceView(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
     private val tone = ToneGenerator(AudioManager.STREAM_MUSIC, 60)
-    private val world = Node()
-    private val solids = mutableListOf<Triple<Float, Float, Float>>()
-    private val towers = mutableListOf<Tower>()
-    private val sparks = mutableListOf<Node>()
-    private val foes = mutableListOf<Node>()
-    private val hero: Node
-    private val legs: List<Node>
-    private val arms: List<Node>
+    private val prefs = context.getSharedPreferences("yarys", Context.MODE_PRIVATE)
+    private val things = mutableListOf<Thing>()
+    private var best = prefs.getInt("best", 0)
     private var running = false
-    private var message = "Uçgunlary ýygnap, 4 diňi ýakyň"
-    private var bag = 0
-    private var life = 100f
+    private var dist = 0f
+    private var bonus = 0f
+    private var carX = 0f
+    private var carY = 0f
     private var vy = 0f
-    private var wave = 0f
-    private var spawn = 4f
-    private var time = 0f
-    private var sky = 0f
-    private var jx = 0f
-    private var jy = 0f
-    private var joyId = -1
+    private var fuel = 100f
+    private var lives = 3
+    private var shake = 0f
+    private var nextRow = 30f
+    private var steer = 0f
+    private var nitro = false
+    private var message = ""
     private var last = System.nanoTime()
-    private var camX = 0f
-    private var camZ = 10f
-    private var topInset = 0
-    private var bottomInset = 0
 
-    init {
-        repeat(45) { i ->
-            val (x, z) = randomPlace()
-            if (i % 2 == 1) {
-                world.add(ball(.9f, 6, 3), "#80664F", x, .5f, z); solids.add(Triple(x, z, 1f))
-            } else {
-                world.add(cyl(.3f, .35f, 2.4f), "#3F7D46", x, 1.2f, z)
-                world.add(cyl(.18f, .18f, 1f), "#3F7D46", x + .5f, 1.7f, z)
-                solids.add(Triple(x, z, .5f))
-            }
-        }
-        for ((x, z) in listOf(20f to 0f, -20f to 0f, 0f to 20f, 0f to -20f)) {
-            world.add(cyl(.8f, 1.3f, 4f), "#9C8B7A", x, 2f, z)
-            towers.add(Tower(x, z, world.add(ball(.7f), "#333333", x, 4.6f, z)))
-            solids.add(Triple(x, z, 1.4f))
-        }
-        hero = world.add(cyl(.01f, .01f, .01f), "#000000", 0f, 0f, 0f)
-        hero.add(cyl(.32f, .42f, .8f), "#E0475B", 0f, 1f, 0f)
-        hero.add(ball(.36f), "#F5C9A0", 0f, 1.72f, 0f)
-        hero.add(cyl(.1f, .42f, .35f), "#2B2D42", 0f, 2.05f, 0f)
-        for (x in listOf(-.13f, .13f)) hero.add(ball(.055f), "#111111", x, 1.75f, .33f)
-        fun limb(x: Float, y: Float, len: Float, color: String): Node {
-            val joint = hero.add(cyl(.01f, .01f, .01f), color, x, y, 0f)
-            joint.add(box(.18f, len, .2f), color, 0f, -len / 2, 0f)
-            return joint
-        }
-        legs = listOf(limb(-.18f, .65f, .65f, "#2B2D42"), limb(.18f, .65f, .65f, "#2B2D42"))
-        arms = listOf(limb(-.46f, 1.32f, .6f, "#E0475B"), limb(.46f, 1.32f, .6f, "#E0475B"))
-        arms[1].add(ball(.16f), "#FFE08A", 0f, -.7f, .1f, true)
-        reset()
-    }
-
-    private fun randomPlace(): Pair<Float, Float> {
-        val a = Random.nextFloat() * 6.28f
-        val r = 6 + Random.nextFloat() * 25
-        return cos(a) * r to sin(a) * r
-    }
-    private fun addSpark() {
-        val (x, z) = randomPlace()
-        sparks.add(world.add(ball(.35f, 4, 2), "#FFD43B", x, 1f, z, true))
-    }
     private fun reset() {
-        world.kids.removeAll(sparks); world.kids.removeAll(foes)
-        sparks.clear(); foes.clear()
-        bag = 0; life = 100f; time = 0f; spawn = 4f; wave = 0f; vy = 0f; sky = 0f
-        towers.forEach { it.n = 0; it.fire.color = Color.parseColor("#333333"); it.fire.glow = false }
-        hero.pos.x = 0f; hero.pos.y = 0f; hero.pos.z = 0f
-        repeat(8) { addSpark() }
+        things.clear(); dist = 0f; bonus = 0f; carX = 0f; carY = 0f; vy = 0f
+        fuel = 100f; lives = 3; shake = 0f; nextRow = 30f; steer = 0f; nitro = false
     }
-    private fun beep() { tone.startTone(ToneGenerator.TONE_PROP_BEEP, 80) }
+    private val score get() = (dist + bonus).toInt()
+
+    private fun spawn() {
+        while (nextRow < dist + 120) {
+            val r = Random.nextInt(100)
+            val type = when { r < 28 -> ROCK; r < 46 -> CACTUS; r < 66 -> FUEL; r < 78 -> RAMP; else -> TRUCK }
+            things.add(Thing(type, Random.nextInt(-1, 2) * 3.2f, nextRow))
+            nextRow += max(9f, 18f - dist / 300) + Random.nextFloat() * 5
+        }
+    }
 
     private fun update(dt: Float) {
-        time += dt
-        val p = hero.pos
-        val m = min(1f, hypot(jx, jy))
-        if (m > .15f) { p.x += jx * 7 * dt; p.z += jy * 7 * dt; hero.ry = atan2(jx, jy) }
-        for ((sx, sz, r) in solids) {
-            val d = hypot(p.x - sx, p.z - sz)
-            if (d < r + .4f && d > 0 && p.y < 1.2f) {
-                p.x = sx + (p.x - sx) / d * (r + .4f); p.z = sz + (p.z - sz) / d * (r + .4f)
+        val speed = min(48f, 22f + dist / 80) * (if (nitro) 1.4f else 1f)
+        dist += speed * dt
+        fuel -= (if (nitro) 10f else 3.5f) * dt
+        carX = (carX + steer * 9 * dt).coerceIn(-4f, 4f)
+        vy -= 22 * dt
+        carY = max(0f, carY + vy * dt)
+        if (carY == 0f) vy = 0f else bonus += 20 * dt
+        shake = max(0f, shake - dt)
+        spawn()
+        things.removeAll { it.d < dist - 6 }
+        for (t in things.toList()) {
+            val width = if (t.type == TRUCK) 1.9f else 1.6f
+            if (abs(t.d - dist) > 1.3f || abs(t.x - carX) > width) continue
+            val high = if (t.type == TRUCK) 2.3f else 1.1f
+            if (t.type == FUEL) {
+                if (carY < 2) { fuel = min(100f, fuel + 25); bonus += 50; things.remove(t); tone.startTone(ToneGenerator.TONE_PROP_BEEP, 70) }
+            } else if (t.type == RAMP) {
+                if (carY == 0f) { vy = 11f; tone.startTone(ToneGenerator.TONE_PROP_ACK, 100) }
+            } else if (carY < high && shake == 0f) {
+                lives--; shake = .8f; things.remove(t); tone.startTone(ToneGenerator.TONE_PROP_NACK, 200)
             }
         }
-        val edge = hypot(p.x, p.z)
-        if (edge > 33) { p.x *= 33 / edge; p.z *= 33 / edge }
-        vy -= 22 * dt; p.y = max(0f, p.y + vy * dt); if (p.y == 0f) vy = 0f
-        val s = if (m > .15f) sin(time * 12) * .9f else 0f
-        legs[0].rx = s; legs[1].rx = -s; arms[0].rx = -s; arms[1].rx = if (wave > 0) -2.2f else s * .6f
-        wave -= dt
-
-        val taken = sparks.filter { hypot(it.pos.x - p.x, it.pos.z - p.z) < 1 }
-        if (taken.isNotEmpty()) { bag += taken.size; life = min(100f, life + 4); beep() }
-        sparks.removeAll(taken); world.kids.removeAll(taken)
-        sparks.forEach { it.ry += dt * 3 }
-        while (sparks.size < 8) addSpark()
-
-        for (t in towers) {
-            val d = hypot(t.x - p.x, t.z - p.z)
-            if (d < 3 && bag > 0 && t.n < 3) {
-                val n = min(bag, 3 - t.n); bag -= n; t.n += n; beep()
-                if (t.n == 3) { t.fire.color = Color.parseColor("#FFB020"); t.fire.glow = true }
-            }
-            if (t.n == 3 && d < 5) life = min(100f, life + 12 * dt)
+        if (lives <= 0 || fuel <= 0) {
+            running = false
+            message = (if (fuel <= 0) "Ýangyç gutardy" else "Maşyn döwüldi") + ". Utuk: $score"
+            if (score > best) { best = score; prefs.edit().putInt("best", best).apply() }
         }
-        val lit = towers.count { it.n == 3 }
-        sky = lit / 4f
-        spawn -= dt
-        if (spawn < 0 && foes.size < 4 + lit * 2) {
-            spawn = 3 - lit * .4f
-            val a = Random.nextFloat() * 6.28f
-            val f = world.add(ball(.55f), "#17071F", p.x + cos(a) * 16, .8f, p.z + sin(a) * 16)
-            for (e in listOf(-.2f, .2f)) f.add(ball(.09f), "#FF3366", e, .1f, .5f, true)
-            foes.add(f)
-        }
-        for (f in foes) {
-            val dx = p.x - f.pos.x
-            val dz = p.z - f.pos.z
-            val d = max(.01f, hypot(dx, dz))
-            val v = (2.6f + lit * .5f) * dt
-            f.pos.x += dx / d * v; f.pos.z += dz / d * v; f.ry = atan2(dx, dz)
-            if (d < .9f && p.y < 1) life -= 16 * dt
-        }
-        if (lit == 4) finish("Daň atdy! ${time.toInt()} sekuntda ýeňdiňiz")
-        else if (life <= 0) finish("Çyra söndi. Diňler: $lit/4")
     }
-    private fun finish(text: String) { running = false; message = text; jx = 0f; jy = 0f; joyId = -1 }
 
-    // kamera: eňňit seredýär
-    private fun view(p: V): V {
-        val dy = p.y - 9
-        val dz = p.z - camZ
-        return V(p.x - camX, dy * .809f - dz * .588f, -dy * .588f - dz * .809f)
-    }
-    private fun project(a: V): PointF {
-        val f = height * .866f
-        return PointF(width / 2f + a.x * f / a.z, height / 2f - a.y * f / a.z)
-    }
-    private fun polygon(c: Canvas, points: List<V>, color: Int) {
-        val v = points.map { view(it) }
-        val q = mutableListOf<V>()
-        for (i in v.indices) {
-            val a = v[i]
-            val b = v[(i + 1) % v.size]
-            if (a.z > 1) q.add(a)
-            if ((a.z > 1) != (b.z > 1)) {
-                val t = (1 - a.z) / (b.z - a.z)
-                q.add(V(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, 1f))
-            }
-        }
-        if (q.size < 3) return
+    // ---------- 3D proýeksiýa ----------
+    private val horizon get() = height * .34f
+    private fun sx(x: Float, z: Float) = width / 2f + (x - carX * .6f) * width * .75f / z
+    private fun sy(y: Float, z: Float) = horizon + (7f - y) * width * .75f / z
+
+    private fun quad(c: Canvas, color: Int, vararg p: Float) {
         path.reset()
-        q.forEachIndexed { i, a -> val s = project(a); if (i == 0) path.moveTo(s.x, s.y) else path.lineTo(s.x, s.y) }
+        path.moveTo(p[0], p[1])
+        for (i in 2 until p.size step 2) path.lineTo(p[i], p[i + 1])
         path.close()
-        paint.color = color; paint.style = Paint.Style.FILL
+        paint.color = color
         c.drawPath(path, paint)
     }
-    private fun circle(x: Float, z: Float, r: Float, y: Float = 0f) =
-        List(32) { val a = it / 32f * 6.2832f; V(x + cos(a) * r, y, z + sin(a) * r) }
+    private fun shade(color: Int, k: Float) = Color.rgb(
+        min(255f, Color.red(color) * k).toInt(),
+        min(255f, Color.green(color) * k).toInt(),
+        min(255f, Color.blue(color) * k).toInt())
 
-    private class Face(val depth: Float, val points: List<V>, val color: Int)
-    private fun collect(n: Node, skyColor: Int, out: MutableList<Face>) {
-        val geo = n.geo
-        if (geo != null) {
-            val mid = n.world(V())
-            if (abs(mid.x - camX) < 30 && mid.z > camZ - 45 && mid.z < camZ + 3) for (face in geo) {
-                val p = face.map { n.world(it) }
-                var cx = 0f; var cy = 0f; var cz = 0f
-                p.forEach { cx += it.x / p.size; cy += it.y / p.size; cz += it.z / p.size }
-                val ux = p[1].x - p[0].x; val uy = p[1].y - p[0].y; val uz = p[1].z - p[0].z
-                val wx = p[2].x - p[0].x; val wy = p[2].y - p[0].y; val wz = p[2].z - p[0].z
-                var nx = uy * wz - uz * wy; var ny = uz * wx - ux * wz; var nz = ux * wy - uy * wx
-                val len = max(.0001f, sqrt(nx * nx + ny * ny + nz * nz))
-                val dir = if (nx * (cx - mid.x) + ny * (cy - mid.y) + nz * (cz - mid.z) < 0) -1f else 1f
-                nx *= dir / len; ny *= dir / len; nz *= dir / len
-                if (nx * (camX - cx) + ny * (9 - cy) + nz * (camZ - cz) <= 0) continue
-                val depth = view(V(cx, cy, cz)).z
-                var color = n.color
-                if (!n.glow) {
-                    val sun = max(0f, nx * .4f + ny * .8f + nz * .45f)
-                    val lamp = max(0f, 1 - hypot(cx - hero.pos.x, cz - hero.pos.z) / 10) * (.3f + life / 200)
-                    val base = .35f + .35f * sky + sun * .45f
-                    color = Color.rgb(
-                        min(255f, Color.red(color) * (base + lamp)).toInt(),
-                        min(255f, Color.green(color) * (base + lamp * .8f)).toInt(),
-                        min(255f, Color.blue(color) * (base + lamp * .5f)).toInt())
-                }
-                out.add(Face(depth, p, mix(color, skyColor, ((depth - 18) / 28).coerceIn(0f, 1f))))
-            }
+    /* Gapyrjak: merkezi x, aşagy y, ýakyn tarapy z; ini w, beýikligi h, uzynlygy l */
+    private fun box(c: Canvas, x: Float, y: Float, z: Float, w: Float, h: Float, l: Float, color: Int) {
+        val n = max(2f, z)
+        val f = max(2f, z + l)
+        val a = x - w / 2
+        val b = x + w / 2
+        val top = y + h
+        quad(c, shade(color, 1.2f), sx(a, n), sy(top, n), sx(b, n), sy(top, n), sx(b, f), sy(top, f), sx(a, f), sy(top, f))
+        val cam = carX * .6f
+        if (cam < a) quad(c, shade(color, .65f), sx(a, n), sy(y, n), sx(a, n), sy(top, n), sx(a, f), sy(top, f), sx(a, f), sy(y, f))
+        if (cam > b) quad(c, shade(color, .65f), sx(b, n), sy(y, n), sx(b, n), sy(top, n), sx(b, f), sy(top, f), sx(b, f), sy(y, f))
+        quad(c, color, sx(a, n), sy(y, n), sx(b, n), sy(y, n), sx(b, n), sy(top, n), sx(a, n), sy(top, n))
+    }
+
+    private fun thing(c: Canvas, t: Thing, z: Float) {
+        when (t.type) {
+            ROCK -> { box(c, t.x, 0f, z, 2f, .8f, 1.4f, 0xFF7A6252.toInt()); box(c, t.x - .2f, .8f, z + .3f, 1.1f, .5f, .8f, 0xFF8D7462.toInt()) }
+            CACTUS -> { box(c, t.x, 0f, z, .6f, 2.6f, .6f, 0xFF2F8F4E.toInt()); box(c, t.x - .6f, 1.1f, z, .6f, .4f, .4f, 0xFF2F8F4E.toInt()); box(c, t.x + .6f, 1.5f, z, .6f, .4f, .4f, 0xFF2F8F4E.toInt()) }
+            FUEL -> { box(c, t.x, .4f, z, 1f, 1.2f, .5f, 0xFFE03131.toInt()); box(c, t.x + .2f, 1.6f, z, .35f, .3f, .3f, 0xFFFFD43B.toInt()) }
+            RAMP -> for (i in 0..4) box(c, t.x, 0f, z + i * .5f, 2.8f, .2f * (i + 1), .5f, 0xFFF08C00.toInt())
+            TRUCK -> { box(c, t.x, .4f, z, 2.4f, 2f, 2.6f, 0xFF3B5BDB.toInt()); box(c, t.x - .8f, 0f, z, .5f, .5f, .5f, 0xFF212529.toInt()); box(c, t.x + .8f, 0f, z, .5f, .5f, .5f, 0xFF212529.toInt()) }
         }
-        n.kids.forEach { collect(it, skyColor, out) }
     }
 
-    private fun label(c: Canvas, text: String, x: Float, y: Float, size: Float) {
-        paint.style = Paint.Style.FILL; paint.color = Color.WHITE
-        paint.textSize = size; paint.textAlign = Paint.Align.CENTER
-        c.drawText(text, x, y, paint)
+    private fun car(c: Canvas) {
+        val x = carX
+        val y = carY
+        val red = if (shake > 0 && (shake * 12).toInt() % 2 == 0) Color.WHITE else 0xFFE8590C.toInt()
+        quad(c, 0x55000000, sx(x - 1.2f, 7f), sy(0f, 7f), sx(x + 1.2f, 7f), sy(0f, 7f), sx(x + 1.1f, 10f), sy(0f, 10f), sx(x - 1.1f, 10f), sy(0f, 10f))
+        for (side in listOf(-1f, 1f)) box(c, x + side, y, 7.2f, .5f, .8f, 2.6f, 0xFF212529.toInt())
+        box(c, x, y + .4f, 7f, 2f, .7f, 3f, red)
+        box(c, x, y + 1.1f, 7.9f, 1.5f, .7f, 1.3f, 0xFF74C0FC.toInt())
+        box(c, x, y + 1.8f, 7.9f, 1.6f, .15f, 1.3f, red)
+        for (side in listOf(-.65f, .65f)) box(c, x + side, y + .65f, 6.95f, .4f, .25f, .05f, 0xFFFFE066.toInt())
+        if (nitro) for (side in listOf(-.4f, .4f)) box(c, x + side, y + .45f, 6.4f, .25f, .25f, .5f, 0xFF4DABF7.toInt())
     }
-    private val unit get() = width / 390f
-    private val joyCenter get() = PointF(80 * unit, height - bottomInset - 90 * unit)
-    private val hitCenter get() = PointF(width - 60 * unit, height - bottomInset - 70 * unit)
-    private val jumpCenter get() = PointF(width - 60 * unit, height - bottomInset - 165 * unit)
 
-    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
-        val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-        topInset = bars.top; bottomInset = bars.bottom
-        return insets
+    private fun text(c: Canvas, s: String, x: Float, y: Float, size: Float, color: Int = Color.WHITE) {
+        paint.color = color; paint.textSize = size; paint.textAlign = Paint.Align.CENTER
+        paint.setShadowLayer(4f, 0f, 2f, Color.BLACK)
+        c.drawText(s, x, y, paint)
+        paint.clearShadowLayer()
     }
 
     override fun onDraw(c: Canvas) {
@@ -296,69 +160,75 @@ class GameView(context: Context) : View(context) {
         val dt = min(.05f, (now - last) / 1e9f)
         last = now
         if (running) update(dt)
-        camX = hero.pos.x; camZ = hero.pos.z + 10
-        val skyColor = mix(Color.rgb(11, 16, 48), Color.rgb(244, 177, 131), sky)
-        c.drawColor(skyColor)
-        polygon(c, circle(0f, 0f, 34f), mix(Color.rgb(92, 70, 66), Color.rgb(196, 148, 96), sky))
-        (foes + hero).forEach { polygon(c, circle(it.pos.x, it.pos.z, .55f), Color.argb(80, 0, 0, 0)) }
-        if (wave > 0) polygon(c, circle(hero.pos.x, hero.pos.z, 4.5f * (1 - wave / .45f), .1f), Color.argb(120, 255, 224, 138))
-        val faces = mutableListOf<Face>()
-        collect(world, skyColor, faces)
-        faces.sortByDescending { it.depth }
-        faces.forEach { polygon(c, it.points, it.color) }
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val u = w / 390f
 
-        label(c, "Diň: ${towers.count { it.n == 3 }}/4 (${towers.joinToString { "${it.n}/3" }})  torba: $bag",
-            width / 2f, topInset + 30 * unit, 14 * unit)
-        paint.color = Color.rgb(255, 201, 74)
-        c.drawRect(20 * unit, topInset + 42 * unit, 20 * unit + (width - 40 * unit) * max(0f, life) / 100, topInset + 50 * unit, paint)
-        paint.color = Color.argb(70, 255, 255, 255)
-        c.drawCircle(joyCenter.x, joyCenter.y, 60 * unit, paint)
-        paint.color = Color.argb(220, 255, 255, 255)
-        c.drawCircle(joyCenter.x + jx * 36 * unit, joyCenter.y + jy * 36 * unit, 24 * unit, paint)
-        for ((center, text) in listOf(hitCenter to "Şöhle", jumpCenter to "Bök")) {
-            paint.style = Paint.Style.FILL; paint.color = Color.argb(200, 224, 71, 91)
-            c.drawCircle(center.x, center.y, 40 * unit, paint)
-            label(c, text, center.x, center.y + 5 * unit, 15 * unit)
+        c.save()
+        if (shake > 0) c.translate(sin(shake * 90) * 10 * u, 0f)
+        c.drawColor(0xFF74B9E8.toInt())
+        paint.color = 0xFFFFF3BF.toInt()
+        c.drawCircle(w * .75f, horizon * .45f, 30 * u, paint)
+        for (i in 0..4) {
+            val m = i * w / 4 - carX * 8 * u
+            quad(c, 0xFFB5835A.toInt(), m - w * .2f, horizon, m, horizon - (40 + i % 3 * 30) * u, m + w * .2f, horizon)
         }
+        paint.color = 0xFFE9B872.toInt()
+        c.drawRect(-20 * u, horizon, w + 20 * u, h, paint)
+        quad(c, 0xFF5C5F66.toInt(), sx(-5.5f, 3f), sy(0f, 3f), sx(5.5f, 3f), sy(0f, 3f), sx(5.5f, 120f), sy(0f, 120f), sx(-5.5f, 120f), sy(0f, 120f))
+        var line = 6f - dist % 6
+        while (line < 110) {
+            val a = max(3f, line)
+            val b = a + 2.5f
+            for (x in listOf(-1.7f, 1.7f)) quad(c, Color.WHITE, sx(x - .1f, a), sy(0f, a), sx(x + .1f, a), sy(0f, a), sx(x + .1f, b), sy(0f, b), sx(x - .1f, b), sy(0f, b))
+            for (x in listOf(-6f, 6f)) box(c, x, 0f, line, .4f, .7f, .4f, 0xFFF03E3E.toInt())
+            line += 6
+        }
+        val sorted = things.sortedByDescending { it.d }
+        var drawn = false
+        for (t in sorted) {
+            val z = t.d - dist + 8
+            if (!drawn && z < 8.5f) { car(c); drawn = true }
+            if (z > 2.5f && z < 120) thing(c, t, z)
+        }
+        if (!drawn) car(c)
+        c.restore()
+
+        text(c, "Utuk: $score   Rekord: $best", w / 2, 60 * u, 18 * u)
+        text(c, "Jan: " + "♥".repeat(max(0, lives)), w / 2, 86 * u, 18 * u)
+        paint.color = 0x66000000
+        c.drawRect(40 * u, 98 * u, w - 40 * u, 108 * u, paint)
+        paint.color = 0xFFFFD43B.toInt()
+        c.drawRect(40 * u, 98 * u, 40 * u + (w - 80 * u) * max(0f, fuel) / 100, 108 * u, paint)
+        text(c, "◀", 50 * u, h - 60 * u, 40 * u)
+        text(c, "▶", w - 50 * u, h - 60 * u, 40 * u)
+
         if (!running) {
-            c.drawColor(Color.argb(200, 11, 16, 48))
-            label(c, "Gijäniň çyraçysy", width / 2f, height * .4f, 30 * unit)
-            label(c, message, width / 2f, height * .48f, 16 * unit)
-            label(c, "Oýnamak üçin ekrana basyň", width / 2f, height * .58f, 16 * unit)
+            c.drawColor(0xAA000000.toInt())
+            text(c, "Çöl ýaryşy", w / 2, h * .34f, 40 * u)
+            if (message.isNotEmpty()) text(c, message, w / 2, h * .43f, 18 * u)
+            text(c, "Çep ýa-da sag tarapy basyp saklaň", w / 2, h * .52f, 16 * u)
+            text(c, "Iki tarapy bile: nitro", w / 2, h * .57f, 16 * u)
+            text(c, "Başlamak üçin basyň", w / 2, h * .66f, 20 * u, 0xFFFFD43B.toInt())
         }
         postInvalidateOnAnimation()
     }
 
-    private fun near(p: PointF, x: Float, y: Float, r: Float) = hypot(x - p.x, y - p.y) < r * unit
-
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        val i = e.actionIndex
-        val x = e.getX(i)
-        val y = e.getY(i)
-        when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                if (!running) { reset(); running = true }
-                else if (near(jumpCenter, x, y, 46f)) { if (hero.pos.y <= 0) vy = 8f }
-                else if (near(hitCenter, x, y, 46f)) {
-                    if (wave <= 0 && life > 6) {
-                        wave = .45f; life -= 5; beep()
-                        val gone = foes.filter { hypot(it.pos.x - hero.pos.x, it.pos.z - hero.pos.z) < 4.5f }
-                        foes.removeAll(gone); world.kids.removeAll(gone)
-                    }
-                } else if (near(joyCenter, x, y, 90f)) joyId = e.getPointerId(i)
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL ->
-                if (e.getPointerId(i) == joyId || e.actionMasked != MotionEvent.ACTION_POINTER_UP) {
-                    joyId = -1; jx = 0f; jy = 0f
-                }
+        val action = e.actionMasked
+        if (!running) {
+            if (action == MotionEvent.ACTION_DOWN) { reset(); running = true }
+            return true
         }
-        val j = e.findPointerIndex(joyId)
-        if (joyId >= 0 && j >= 0 && e.actionMasked != MotionEvent.ACTION_UP) {
-            val dx = (e.getX(j) - joyCenter.x) / (42 * unit)
-            val dy = (e.getY(j) - joyCenter.y) / (42 * unit)
-            val m = max(1f, hypot(dx, dy))
-            jx = dx / m; jy = dy / m
+        var left = false
+        var right = false
+        val lifted = if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) e.actionIndex else -1
+        if (action != MotionEvent.ACTION_CANCEL) for (i in 0 until e.pointerCount) {
+            if (i == lifted) continue
+            if (e.getX(i) < width / 2) left = true else right = true
         }
+        nitro = left && right
+        steer = if (left == right) 0f else if (left) -1f else 1f
         return true
     }
 }
