@@ -8,8 +8,8 @@ val manifest = layout.buildDirectory.file("gen/AndroidManifest.xml").get().asFil
 manifest.parentFile.mkdirs()
 manifest.writeText("""
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <application android:label="Gijäniň çyraçysy" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
-    <activity android:name="com.gije.oyun.MainActivity" android:exported="true" android:screenOrientation="portrait">
+  <application android:label="Çöl ýaryşy" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+    <activity android:name="com.col.yarys.MainActivity" android:exported="true" android:screenOrientation="portrait">
       <intent-filter>
         <action android:name="android.intent.action.MAIN"/>
         <category android:name="android.intent.category.LAUNCHER"/>
@@ -20,9 +20,9 @@ manifest.writeText("""
 """.trimIndent())
 
 android {
-    namespace = "com.gije.oyun"
+    namespace = "com.col.yarys"
     compileSdk = 36
-    defaultConfig { applicationId = "com.gije.oyun"; minSdk = 30; targetSdk = 36; versionCode = 1; versionName = "1.0" }
+    defaultConfig { applicationId = "com.col.yarys"; minSdk = 30; targetSdk = 36; versionCode = 1; versionName = "1.0" }
     sourceSets["main"].manifest.srcFile(manifest)
     sourceSets["main"].java.srcDirs("src")
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
